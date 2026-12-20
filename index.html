@@ -135,9 +135,9 @@ function defaultDB(){
     foods:{},recipes:{},log:{},weights:{},exercises,workouts:[],active:null,
     settings:{restSec:90,lastBackup:null},recent:[],lastG:{}};
 }
-function migrate(o){const d=defaultDB();for(const k in d)if(!(k in o))o[k]=d[k];for(const k in d.profile)if(!(k in o.profile))o.profile[k]=d.profile[k];for(const k in d.settings)if(!(k in o.settings))o.settings[k]=d.settings[k];return o}
+function migrate(o){const d=defaultDB();for(const k in d)if(!(k in o))o[k]=d[k];for(const k in d.profile)if(!(k in o.profile))o.profile[k]=d.profile[k];for(const k in d.settings)if(!(k in o.settings))o.settings[k]=d.settings[k];if(!o.program)o.program=buildProgram(o);return o}
 let db;try{db=JSON.parse(localStorage.getItem(KEY))}catch(e){}
-db=db?migrate(db):defaultDB();
+db=migrate(db||defaultDB());
 function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){toast('Kunne ikke lagre: '+e.message)}}
 save();
 
@@ -405,45 +405,113 @@ function delWeight(d){if(!confirm('Slette veiingen?'))return;delete db.weights[d
 
 /* ============ TRENING ============ */
 const DAYN={pull:'Pull',push:'Push'},DAYD={pull:'Dag 1 og 3',push:'Dag 2 og 4'};
-const exList=day=>Object.values(db.exercises).filter(e=>e.day===day&&!e.hidden).sort((a,b)=>a.order-b.order);
+// Program: db.program[dag] = [{id,type:'single'|'superset',ex:[øvelses-id (1 eller 2)],sets}]
+function buildProgram(d){
+  const prog={pull:[],push:[]};
+  for(const day of['pull','push']){
+    const L=Object.values(d.exercises).filter(e=>e.day===day&&!e.hidden).sort((a,b)=>(a.order??0)-(b.order??0)),used=new Set();
+    for(const e of L){if(used.has(e.id))continue;used.add(e.id);
+      const m=e.superset?L.find(x=>x!==e&&!used.has(x.id)&&x.superset===e.superset):null;
+      if(m){used.add(m.id);prog[day].push({id:uid(),type:'superset',ex:[e.id,m.id],sets:e.sets||3})}
+      else prog[day].push({id:uid(),type:'single',ex:[e.id],sets:e.sets||3})}}
+  return prog;
+}
+const items=day=>(db.program[day]||[]).filter(it=>it.ex.every(id=>db.exercises[id]));
+const exOf=it=>it.ex.map(id=>db.exercises[id]);
 function nextDay(){const w=db.workouts[db.workouts.length-1];return w?(w.day==='pull'?'push':'pull'):'pull'}
 function lastSession(id){for(let i=db.workouts.length-1;i>=0;i--){const s=db.workouts[i].sets[id];if(s&&s.length)return s}return null}
-function suggest(e){
+function suggest(e,sets=3){
   const last=lastSession(e.id);if(!last)return{w:e.startWeight||0,msg:`Startvekt ${fmtKg(e.startWeight||0)} kg`};
   const w=Math.max(...last.map(s=>s.w)),top=last.filter(s=>s.w===w);
-  if(top.length>=e.sets&&top.every(s=>s.reps>=e.maxReps))return{w:w+e.step,up:true,msg:`Klarte ${e.maxReps} reps i alle sett – øk til ${fmtKg(w+e.step)} kg`};
+  if(top.length>=sets&&top.every(s=>s.reps>=e.maxReps))return{w:w+e.step,up:true,msg:`Klarte ${e.maxReps} reps i alle sett – øk til ${fmtKg(w+e.step)} kg`};
   if(last.filter(s=>s.reps<e.minReps).length>last.length/2)return{w,msg:`Under ${e.minReps} reps i flere sett – bli på ${fmtKg(w)} kg`};
   return{w,msg:`Bli på ${fmtKg(w)} kg – sikt på flere reps`};
 }
 function ytBtn(e){return e.yt?`<a class="btn sm" href="${esc(e.yt)}" target="_blank" rel="noopener">▶ Video</a>`:`<a class="btn sm" href="https://www.youtube.com/results?search_query=${encodeURIComponent(e.name+' øvelse teknikk')}" target="_blank" rel="noopener">🔍 Finn video</a>`}
+const SS='style="border-left:3px solid #8b5cf6"';
 function vTrain(){
   if(db.active)return vWorkout();
   const nd=nextDay(),od=nd==='pull'?'push':'pull';
   let h=`<h2>Trening</h2>${backupBanner()}<div class="card"><small>Neste økt</small><div class="big">${DAYN[nd]} <span class="muted" style="font-size:15px;font-weight:400">${DAYD[nd]}</span></div><div class="row" style="margin-top:10px"><button class="pri" onclick="startWorkout('${nd}')">Start ${DAYN[nd]}</button><button onclick="startWorkout('${od}')">Ta ${DAYN[od]} i stedet</button></div></div>`;
-  for(const d of['pull','push']){const L=exList(d);
-    h+=`<div class="card"><div class="between"><h3 style="margin:0">${DAYN[d]} – ${DAYD[d]}</h3><button class="sm" onclick="editEx(null,'${d}')">＋ Øvelse</button></div>`+L.map((e,i)=>`<div class="item between"><span style="flex:1" onclick="editEx('${e.id}')">${esc(e.name)}${e.superset?`<span class="tag ss">Superset ${esc(e.superset)}</span>`:''}<small>${e.sets} × ${e.minReps}–${e.maxReps} · neste: ${fmtKg(suggest(e).w)} kg${e.yt?' · ▶':''}</small></span><span style="white-space:nowrap"><button class="ghost sm" onclick="progress('${e.id}')">📈</button><button class="ghost sm" ${i?'':'disabled'} onclick="moveEx('${e.id}',-1)">↑</button><button class="ghost sm" ${i<L.length-1?'':'disabled'} onclick="moveEx('${e.id}',1)">↓</button></span></div>`).join('')+'</div>'}
+  for(const d of['pull','push']){const L=items(d);
+    h+=`<div class="card"><div class="between"><h3 style="margin:0">${DAYN[d]} – ${DAYD[d]}</h3><button class="sm" onclick="openExEditor('${d}')">✏️ Rediger</button></div>`+(L.map(it=>`<div class="item" ${it.type==='superset'?SS+' style="padding-left:8px"':''}>${it.type==='superset'?`<span class="tag ss" style="margin:0">Supersett · ${it.sets} runder</span>`:''}${exOf(it).map(e=>`<div class="between"><span>${esc(e.name)}<small>${it.sets} × ${e.minReps}–${e.maxReps} · neste: ${fmtKg(suggest(e,it.sets).w)} kg</small></span><button class="ghost sm" onclick="progress('${e.id}')">📈</button></div>`).join('')}</div>`).join('')||'<small>Ingen øvelser – trykk Rediger.</small>')+'</div>'}
   const W=db.workouts.slice(-15).reverse();
   if(W.length)h+=`<div class="card"><h3>Historikk</h3>${W.map(w=>{const all=Object.values(w.sets).flat();return`<div class="item between" onclick="showWorkout('${w.id}')"><span>${esc(fmtDate(w.date))} – ${DAYN[w.day]}</span><small>${all.length} sett · ${r0(all.reduce((a,s)=>a+s.reps*s.w,0)).toLocaleString('nb-NO')} kg volum</small></div>`}).join('')}</div>`;
   return h;
 }
-function moveEx(id,dir){const e=db.exercises[id],L=exList(e.day),i=L.findIndex(x=>x.id===id),o=L[i+dir];if(!o)return;L.forEach((x,k)=>x.order=k);[e.order,o.order]=[o.order,e.order];save();render()}
+function openExEditor(d){tab='more';moreTab='ex';exDay=d;render();scrollTo(0,0)}
+
+/* ---- Øvelseseditor (Mer → Øvelser) ---- */
+let exDay='pull',ED=null;
+function vExEditor(){
+  let h=`<div class="row" style="margin-bottom:12px">${['pull','push'].map(d=>`<button class="${exDay===d?'pri':''}" onclick="exDay='${d}';render()">${DAYN[d]} · ${DAYD[d]}</button>`).join('')}</div>`;
+  const L=db.program[exDay];
+  h+=L.map((it,i)=>`<div class="card" ${it.type==='superset'?SS:''}><div class="between"><span>${it.type==='superset'?'<span class="tag ss" style="margin:0">Supersett</span>':'<span class="tag" style="margin:0">Enkel</span>'} <span class="muted" style="font-size:13px">${it.sets} ${it.type==='superset'?'runder':'sett'}</span></span><span style="white-space:nowrap"><button class="ghost sm" ${i?'':'disabled'} onclick="moveItem(${i},-1)">↑</button><button class="ghost sm" ${i<L.length-1?'':'disabled'} onclick="moveItem(${i},1)">↓</button><button class="sm" onclick="editItem('${it.id}')">Rediger</button></span></div>
+    ${exOf(it).map((e,k)=>e?`<div style="margin-top:8px">${it.type==='superset'?`<b class="muted">${'AB'[k]}</b> `:''}<b>${esc(e.name)}</b>${e.yt?' <span class="muted">▶</span>':''}<small>${e.minReps}–${e.maxReps} reps · neste økt: ${fmtKg(suggest(e,it.sets).w)} kg · +${fmtNum(e.step)} kg ved progresjon</small></div>`:'').join('')}</div>`).join('')||'<div class="card"><small>Ingen øvelser på denne dagen ennå.</small></div>';
+  h+=`<div class="row"><button onclick="newItem('single')">＋ Enkel øvelse</button><button onclick="newItem('superset')">＋ Supersett</button></div>`;
+  h+=`<div class="card" style="margin-top:12px"><label style="margin-top:0">Pausetid mellom sett (sekunder)</label><input type="number" inputmode="numeric" value="${db.settings.restSec}" onchange="db.settings.restSec=Math.max(10,parseInt(this.value)||90);save()"></div>`;
+  return h;
+}
+function moveItem(i,dir){const L=db.program[exDay],j=i+dir;if(j<0||j>=L.length)return;[L[i],L[j]]=[L[j],L[i]];save();render()}
+const blankPart=()=>({id:null,name:'',yt:'',minReps:8,maxReps:12,startWeight:0,step:2.5,note:''});
+function newItem(type){ED={id:null,day:exDay,type,sets:3,parts:type==='superset'?[blankPart(),blankPart()]:[blankPart()]};renderEd()}
+function editItem(id){const it=db.program[exDay].find(x=>x.id===id);
+  ED={id,day:exDay,type:it.type,sets:it.sets,parts:exOf(it).map(e=>({id:e.id,name:e.name,yt:e.yt||'',minReps:e.minReps,maxReps:e.maxReps,startWeight:e.startWeight||0,step:e.step,note:e.note||''}))};renderEd()}
+function partForm(p,k){const P='p'+k+'_',hist=p.id&&lastSession(p.id);
+  return`<div class="sugg" style="margin-top:10px">${ED.type==='superset'?`<b>Øvelse ${'AB'[k]}</b>`:''}
+  <label>Navn</label><input id="${P}name" value="${esc(p.name)}">
+  <label>YouTube-lenke</label><div class="row"><input id="${P}yt" value="${esc(p.yt)}" placeholder="https://youtu.be/…"><button style="flex:0" onclick="pasteYt('${P}yt')">Lim inn</button></div>
+  <div class="grid2"><div><label>Min reps</label><input id="${P}min" type="number" inputmode="numeric" value="${p.minReps}"></div><div><label>Maks reps</label><input id="${P}max" type="number" inputmode="numeric" value="${p.maxReps}"></div>
+  <div><label>Startvekt (kg)</label><input id="${P}w" type="number" inputmode="decimal" step="0.5" value="${p.startWeight}"></div>
+  <div><label>Økning ved progresjon</label><select id="${P}step">${[0.5,1,2.5,5].map(v=>`<option value="${v}" ${p.step==v?'selected':''}>${fmtNum(v)} kg</option>`).join('')}</select></div></div>
+  ${hist?'<small style="margin-top:4px">Har historikk – neste vekt beregnes fra forrige økt, ikke startvekten.</small>':''}
+  <label>Notat</label><input id="${P}note" value="${esc(p.note)}"></div>`}
+function renderEd(){const ss=ED.type==='superset';
+  openModal(`<h3>${ED.id?'Rediger':'Ny'} ${ss?'supersett':'øvelse'}</h3>
+  <div class="grid2"><div><label>Dag</label><select id="ed_day"><option value="pull" ${ED.day==='pull'?'selected':''}>Pull (dag 1 og 3)</option><option value="push" ${ED.day==='push'?'selected':''}>Push (dag 2 og 4)</option></select></div><div><label>${ss?'Antall runder':'Antall sett'}</label><input id="ed_sets" type="number" inputmode="numeric" value="${ED.sets}"></div></div>
+  ${ss?'<small style="margin-top:6px">A og B kjøres rett etter hverandre. Pausetimeren starter når begge er huket av i runden.</small>':''}
+  ${ED.parts.map(partForm).join('')}
+  <div class="row" style="margin-top:10px">${ss?`<button class="sm" onclick="edToggle()">Fjern øvelse B</button>${ED.id?`<button class="sm" onclick="saveItem(true)">Del opp i to enkle</button>`:''}`:`<button class="sm" onclick="edToggle()">＋ Gjør om til supersett</button>`}</div>
+  <div class="row" style="margin-top:12px">${ED.id?`<button class="danger" onclick="delItem()">Slett</button>`:''}<button onclick="closeModal()">Avbryt</button><button class="pri" onclick="saveItem()">Lagre</button></div>`)}
+function readEd(){const v=id=>$('#'+id).value.trim();ED.day=v('ed_day');ED.sets=Math.max(1,parseInt(v('ed_sets'))||3);
+  ED.parts.forEach((p,k)=>{const P='p'+k+'_';p.name=v(P+'name');p.yt=v(P+'yt');p.minReps=Math.max(1,parseInt(v(P+'min'))||1);p.maxReps=Math.max(1,parseInt(v(P+'max'))||p.minReps);p.startWeight=Math.max(0,Math.round((num(v(P+'w'))||0)*2)/2);p.step=+v(P+'step');p.note=v(P+'note')})}
+function edToggle(){readEd();if(ED.type==='single'){ED.type='superset';ED.parts.push(blankPart())}else{ED.type='single';ED.parts=[ED.parts[0]]}renderEd()}
+function saveItem(split){readEd();
+  for(const p of ED.parts){if(!p.name){toast('Alle øvelser må ha navn');return}if(p.minReps>p.maxReps){toast(`Min reps er større enn maks for ${p.name}`);return}}
+  const ids=ED.parts.map(p=>{const id=p.id||uid(),old=db.exercises[id]||{};db.exercises[id]={...old,id,name:p.name,yt:p.yt,minReps:p.minReps,maxReps:p.maxReps,startWeight:p.startWeight,step:p.step,note:p.note,day:ED.day,hidden:false};return id});
+  let pos=-1;for(const d of['pull','push']){const i=db.program[d].findIndex(x=>x.id===ED.id);if(i>=0){if(d===ED.day)pos=i;db.program[d].splice(i,1)}}
+  const nw=split?ids.map(id=>({id:uid(),type:'single',ex:[id],sets:ED.sets})):[{id:ED.id||uid(),type:ids.length>1?'superset':'single',ex:ids,sets:ED.sets}];
+  const L=db.program[ED.day];if(pos>=0)L.splice(pos,0,...nw);else L.push(...nw);
+  exDay=ED.day;save();closeModal();render();toast('Lagret');
+}
+function delItem(){if(!confirm('Slette fra programmet? Historikken beholdes.'))return;
+  for(const d of['pull','push'])db.program[d]=db.program[d].filter(x=>x.id!==ED.id);
+  ED.parts.forEach(p=>{if(p.id&&db.exercises[p.id])db.exercises[p.id].hidden=true});save();closeModal();render()}
+async function pasteYt(fid){try{$('#'+fid).value=(await navigator.clipboard.readText()).trim()}catch(e){toast('Lim inn manuelt (hold inne i feltet)')}}
+
+/* ---- Økt ---- */
 function startWorkout(day){
-  const L=exList(day);if(!L.length){toast('Legg inn øvelser først');return}
-  const A={id:uid(),date:todayStr(),day,start:Date.now(),order:[],sets:{},sug:{}};
-  for(const e of L){const sg=suggest(e);A.order.push(e.id);A.sug[e.id]=sg;A.sets[e.id]=Array.from({length:e.sets},()=>({reps:'',w:sg.w,done:false}))}
+  const L=items(day);if(!L.length){toast('Legg inn øvelser først');return}
+  const A={id:uid(),date:todayStr(),day,start:Date.now(),items:L.map(it=>({id:it.id,type:it.type,ex:[...it.ex],sets:it.sets})),sets:{},sug:{}};
+  for(const it of A.items)for(const id of it.ex){const sg=suggest(db.exercises[id],it.sets);A.sug[id]=sg;A.sets[id]=Array.from({length:it.sets},()=>({reps:'',w:sg.w,done:false}))}
   db.active=A;save();render();scrollTo(0,0);
 }
+function activeItems(){const A=db.active;if(!A.items)A.items=(A.order||[]).map(id=>({id:uid(),type:'single',ex:[id],sets:(A.sets[id]||[]).length||3}));return A.items}
+function exHead(e,it,lab){const sg=db.active.sug[e.id]||{msg:''},last=lastSession(e.id);
+  return`<div class="between"><h3 style="margin:0">${lab?`<span class="muted">${lab}</span> `:''}${esc(e.name)}</h3>${ytBtn(e)}</div><small>Mål: ${e.minReps}–${e.maxReps} reps${e.note?' · '+esc(e.note):''}</small><small class="${sg.up?'ok':''}">${sg.up?'⬆ ':''}${esc(sg.msg)}</small>${last?`<small>Sist: ${last.map(s=>`${fmtKg(s.w)}×${s.reps}`).join(', ')}</small>`:''}`}
+function setRow(e,i,lab){const s=db.active.sets[e.id][i],l=lastSession(e.id),ph=l&&l[i]?l[i].reps:e.maxReps,id=e.id;
+  return`<div class="setrow ${s.done?'done':''}"><b style="text-align:center">${lab}</b><input type="number" inputmode="numeric" value="${s.reps}" placeholder="${ph}" onchange="setVal('${id}',${i},'reps',this.value)"><div class="kg"><button onclick="bumpW('${id}',${i},-0.5)">−</button><input type="number" inputmode="decimal" step="0.5" value="${s.w}" onchange="setVal('${id}',${i},'w',this.value)"><button onclick="bumpW('${id}',${i},0.5)">+</button></div><button class="chk ${s.done?'on':''}" onclick="toggleSet('${id}',${i})">✓</button></div>`}
+const HDR=l=>`<div class="setrow" style="margin-top:8px"><small>${l}</small><small style="text-align:center">Reps</small><small style="text-align:center">Kg</small><span></span></div>`;
 function vWorkout(){
   const A=db.active;
   let h=`<div class="between"><h2 style="margin:6px 0">${DAYN[A.day]} <span class="muted" style="font-size:15px;font-weight:400">${esc(fmtDate(A.date))}</span></h2><small id="wTime"></small></div>`;
-  for(const id of A.order){const e=db.exercises[id];if(!e)continue;const sets=A.sets[id],sg=A.sug[id],last=lastSession(id);
-    h+=`<div class="card"><div class="between"><h3 style="margin:0">${esc(e.name)}${e.superset?`<span class="tag ss">Superset ${esc(e.superset)}</span>`:''}</h3>${ytBtn(e)}</div>
-    <small>Mål: ${e.sets} × ${e.minReps}–${e.maxReps} reps${e.note?' · '+esc(e.note):''}</small>
-    <small class="${sg.up?'ok':''}">${sg.up?'⬆ ':''}${esc(sg.msg)}</small>
-    ${last?`<small>Sist: ${last.map(s=>`${fmtKg(s.w)}×${s.reps}`).join(', ')}</small>`:''}
-    <div class="setrow" style="margin-top:8px"><small>Sett</small><small style="text-align:center">Reps</small><small style="text-align:center">Kg</small><span></span></div>
-    ${sets.map((s,i)=>`<div class="setrow ${s.done?'done':''}"><b style="text-align:center">${i+1}</b><input type="number" inputmode="numeric" value="${s.reps}" placeholder="${last&&last[i]?last[i].reps:e.maxReps}" onchange="setVal('${id}',${i},'reps',this.value)"><div class="kg"><button onclick="bumpW('${id}',${i},-0.5)">−</button><input type="number" inputmode="decimal" step="0.5" value="${s.w}" onchange="setVal('${id}',${i},'w',this.value)"><button onclick="bumpW('${id}',${i},0.5)">+</button></div><button class="chk ${s.done?'on':''}" onclick="toggleSet('${id}',${i})">✓</button></div>`).join('')}
-    <div class="row" style="margin-top:6px"><button class="sm" onclick="addSet('${id}')">＋ Sett</button><button class="sm" ${sets.length>1?'':'disabled'} onclick="remSet('${id}')">− Sett</button></div></div>`}
+  activeItems().forEach((it,ii)=>{const E=it.ex.map(id=>db.exercises[id]);if(E.some(e=>!e)||!A.sets[it.ex[0]])return;const n=A.sets[it.ex[0]].length;
+    const btns=`<div class="row" style="margin-top:6px"><button class="sm" onclick="addSet(${ii})">＋ ${it.type==='superset'?'Runde':'Sett'}</button><button class="sm" ${n>1?'':'disabled'} onclick="remSet(${ii})">− ${it.type==='superset'?'Runde':'Sett'}</button></div>`;
+    if(it.type==='superset'){
+      h+=`<div class="card" ${SS}><span class="tag ss" style="margin:0 0 8px">Supersett · ${n} runder</span>${E.map((e,k)=>`<div style="margin:6px 0 10px">${exHead(e,it,'AB'[k])}</div>`).join('')}
+      ${Array.from({length:n},(_,i)=>`<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:6px"><b style="font-size:13px">Runde ${i+1}</b>${HDR('')}${E.map((e,k)=>setRow(e,i,'AB'[k])).join('')}</div>`).join('')}${btns}</div>`;
+    }else{const e=E[0];h+=`<div class="card">${exHead(e,it)}${HDR('Sett')}${Array.from({length:n},(_,i)=>setRow(e,i,i+1)).join('')}${btns}</div>`}
+  });
   return h+`<div class="row"><button class="danger" onclick="cancelWorkout()">Avbryt økt</button><button class="pri" onclick="finishWorkout()">Fullfør økt</button></div>`;
 }
 function setW(id,i,w){const S=db.active.sets[id];w=Math.max(0,Math.round(w*2)/2);S[i].w=w;for(let k=i+1;k<S.length;k++)if(!S[k].done)S[k].w=w}
@@ -451,13 +519,14 @@ function setVal(id,i,k,v){if(k==='w'){const n=num(v);if(n!=null)setW(id,i,n);sav
 function bumpW(id,i,d){setW(id,i,(+db.active.sets[id][i].w||0)+d);save();render()}
 function toggleSet(id,i){const s=db.active.sets[id][i];
   if(!s.done&&(s.reps===''||s.reps==null)){toast('Skriv inn antall reps først');return}
-  s.done=!s.done;save();render();if(s.done)startRest()}
-function addSet(id){const S=db.active.sets[id],l=S[S.length-1];S.push({reps:'',w:l?l.w:0,done:false});save();render()}
-function remSet(id){const S=db.active.sets[id];if(S.length>1)S.pop();save();render()}
+  s.done=!s.done;save();render();
+  if(s.done){const it=activeItems().find(x=>x.ex.includes(id));if(!it||it.ex.every(x=>db.active.sets[x][i]?.done))startRest()}}
+function addSet(ii){for(const id of activeItems()[ii].ex){const S=db.active.sets[id],l=S[S.length-1];S.push({reps:'',w:l?l.w:0,done:false})}save();render()}
+function remSet(ii){for(const id of activeItems()[ii].ex){const S=db.active.sets[id];if(S.length>1)S.pop()}save();render()}
 function cancelWorkout(){if(!confirm('Avbryte økta? Ingenting lagres.'))return;db.active=null;restEnd=null;save();render()}
 function finishWorkout(){
   const A=db.active,sets={};let n=0;
-  for(const id of A.order){const d=(A.sets[id]||[]).filter(s=>s.done).map(s=>({reps:+s.reps,w:+s.w}));if(d.length){sets[id]=d;n+=d.length}}
+  for(const it of activeItems())for(const id of it.ex){const d=(A.sets[id]||[]).filter(s=>s.done).map(s=>({reps:+s.reps,w:+s.w}));if(d.length){sets[id]=d;n+=d.length}}
   if(!n){if(confirm('Ingen sett er huket av. Avslutte uten å lagre?')){db.active=null;save();render()}return}
   const prs=[];
   for(const id in sets){const prev=db.workouts.flatMap(w=>w.sets[id]||[]);if(!prev.length)continue;const pm=Math.max(...prev.map(s=>s.w)),nm=Math.max(...sets[id].map(s=>s.w));if(nm>pm)prs.push(`${db.exercises[id].name} ${fmtKg(nm)} kg`)}
@@ -470,26 +539,6 @@ function showWorkout(wid){const w=db.workouts.find(x=>x.id===wid);
   openModal(`<h3>${DAYN[w.day]} – ${esc(fmtDate(w.date,{weekday:'long',day:'numeric',month:'long'}))}</h3>${w.min?`<small>${w.min} min</small>`:''}${Object.entries(w.sets).map(([id,s])=>`<div class="item"><b>${esc(db.exercises[id]?.name||'Slettet øvelse')}</b><small>${s.map(x=>`${fmtKg(x.w)}×${x.reps}`).join(', ')}</small></div>`).join('')}
   <div class="row" style="margin-top:10px"><button class="danger" onclick="delWorkout('${wid}')">Slett økt</button><button onclick="closeModal()">Lukk</button></div>`)}
 function delWorkout(wid){if(!confirm('Slette økta permanent?'))return;db.workouts=db.workouts.filter(w=>w.id!==wid);save();closeModal();render()}
-function editEx(id,day){
-  const e=id?db.exercises[id]:{name:'',day,yt:'',sets:3,minReps:8,maxReps:12,startWeight:0,step:2.5,superset:'',note:''};
-  const fld=(k,l,a='')=>`<div><label>${l}</label><input id="x_${k}" ${a} value="${esc(e[k]??'')}"></div>`;
-  openModal(`<h3>${id?'Rediger øvelse':'Ny øvelse'}</h3>${fld('name','Navn')}
-  <label>YouTube-lenke</label><div class="row"><input id="x_yt" value="${esc(e.yt||'')}" placeholder="https://youtu.be/…"><button style="flex:0" onclick="pasteYt()">Lim inn</button></div>
-  <div class="grid2"><div><label>Dag</label><select id="x_day"><option value="pull" ${e.day==='pull'?'selected':''}>Pull (dag 1 og 3)</option><option value="push" ${e.day==='push'?'selected':''}>Push (dag 2 og 4)</option></select></div>${fld('sets','Antall sett','type=number inputmode=numeric')}
-  ${fld('minReps','Min reps','type=number inputmode=numeric')}${fld('maxReps','Maks reps','type=number inputmode=numeric')}
-  ${fld('startWeight','Startvekt (kg)','type=number inputmode=decimal step=0.5')}<div><label>Økning ved progresjon</label><select id="x_step">${[0.5,1,2.5,5].map(v=>`<option value="${v}" ${e.step==v?'selected':''}>${fmtNum(v)} kg</option>`).join('')}</select></div>
-  ${fld('superset','Superset-gruppe','placeholder="f.eks. A" maxlength=2')}${fld('note','Notat')}</div>
-  <small style="margin-top:6px">Øvelser med samme superset-bokstav kjøres etter hverandre uten pause.</small>
-  <div class="row" style="margin-top:12px">${id?`<button class="danger" onclick="delEx('${id}')">Slett</button>`:''}<button onclick="closeModal()">Avbryt</button><button class="pri" onclick="saveEx('${id||''}')">Lagre</button></div>`)}
-async function pasteYt(){try{$('#x_yt').value=(await navigator.clipboard.readText()).trim()}catch(e){toast('Lim inn manuelt (hold inne i feltet)')}}
-function saveEx(id){
-  const g=k=>$('#x_'+k).value.trim(),name=g('name');if(!name){toast('Navn mangler');return}
-  const mn=parseInt(g('minReps'))||1,mx=parseInt(g('maxReps'))||mn;if(mn>mx){toast('Min reps kan ikke være større enn maks');return}
-  const day=g('day'),nid=id||uid(),old=db.exercises[nid];
-  db.exercises[nid]={...(old||{}),id:nid,name,day,yt:g('yt'),sets:Math.max(1,parseInt(g('sets'))||3),minReps:mn,maxReps:mx,startWeight:Math.round((num(g('startWeight'))||0)*2)/2,step:+g('step'),superset:g('superset').toUpperCase(),note:g('note'),order:old&&old.day===day?old.order:exList(day).length+100};
-  save();closeModal();render();
-}
-function delEx(id){if(!confirm('Slette øvelsen? Historikken beholdes.'))return;db.exercises[id].hidden=true;save();closeModal();render()}
 function progress(id){
   const e=db.exercises[id],pts=db.workouts.filter(w=>w.sets[id]?.length).map(w=>{const s=w.sets[id];return{d:w.date,max:Math.max(...s.map(x=>x.w)),orm:Math.max(...s.map(x=>x.w*(1+x.reps/30))),txt:s.map(x=>`${fmtKg(x.w)}×${x.reps}`).join(', ')}});
   if(!pts.length){openModal(`<h3>${esc(e.name)}</h3><p class="muted">Ingen økter registrert ennå.</p><button style="width:100%" onclick="closeModal()">Lukk</button>`);return}
@@ -522,18 +571,24 @@ function targetsCard(){const T=targets();if(!T)return`<div class="card"><small>F
   return`<div class="card"><h3>Dine daglige mål</h3><div class="grid2"><div><small>Kalorier</small><b>${r0(T.kcal)} kcal</b></div><div><small>Protein</small><b>${r0(T.protein)} g</b></div><div><small>Karbohydrater</small><b>${r0(T.carbs)} g</b></div><div><small>Fett</small><b>${r0(T.fat)} g</b></div></div>
   <p class="muted" style="font-size:13px;margin:10px 0 0">Hvilestoffskifte ${r0(i.bmr)} kcal · Forbruk ${r0(i.tdee)} kcal (${p.tdeeOverride?'målt fra dine data':'beregnet med formel'})<br>${i.adj<0?`Underskudd <b>${r0(-i.adj)} kcal/dag</b> → ${fmtNum(r1(i.rate))} kg/uke${i.eta?` · mål nås ca. ${esc(fmtDate(i.eta,{day:'numeric',month:'long',year:'numeric'}))}`:''}`:i.adj>0?`Overskudd ${r0(i.adj)} kcal/dag for muskelvekst`:'Vedlikehold – spis tilsvarende forbruket'}</p>
   ${i.warn?`<div class="sugg warn" style="margin-top:8px">${esc(i.warn)}</div>`:''}</div>`}
+let moreTab='profil';
 function vMore(){
+  const sub=`<h2>Innstillinger</h2><div class="row" style="margin-bottom:12px">${[['profil','Profil og mål'],['ex','Øvelser'],['data','Data']].map(([k,l])=>`<button class="sm ${moreTab===k?'pri':''}" onclick="moreTab='${k}';render()">${l}</button>`).join('')}</div>`;
+  if(moreTab==='ex')return sub+vExEditor();
+  if(moreTab==='data')return sub+vData();
   const p=db.profile,f=(k,l,a='')=>`<div><label>${l}</label><input ${a} value="${esc(p[k]??'')}" onchange="setP('${k}',this.value,${/number/.test(a)})"></div>`;
-  let h=`<h2>Profil og mål</h2><div class="card"><div class="grid2"><div><label>Kjønn</label><select onchange="setP('sex',this.value)"><option value="m" ${p.sex==='m'?'selected':''}>Mann</option><option value="f" ${p.sex==='f'?'selected':''}>Kvinne</option></select></div>${f('age','Alder','type=number inputmode=numeric')}${f('height','Høyde (cm)','type=number inputmode=numeric')}
+  let h=sub+`<div class="card"><div class="grid2"><div><label>Kjønn</label><select onchange="setP('sex',this.value)"><option value="m" ${p.sex==='m'?'selected':''}>Mann</option><option value="f" ${p.sex==='f'?'selected':''}>Kvinne</option></select></div>${f('age','Alder','type=number inputmode=numeric')}${f('height','Høyde (cm)','type=number inputmode=numeric')}
   <div><label>Mål</label><select onchange="setP('goal',this.value)">${[['lose','Gå ned i vekt'],['maintain','Vedlikeholde'],['gain','Bygge muskler']].map(([v,l])=>`<option value="${v}" ${p.goal===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
   ${p.goal==='lose'?`<div class="grid2">${f('targetWeight','Målvekt (kg)','type=number inputmode=decimal step=0.5')}<div><label>Måldato</label><input type="date" value="${p.targetDate||''}" onchange="setP('targetDate',this.value)"></div></div><label style="display:flex;gap:8px;align-items:center;color:var(--tx)"><input type="checkbox" style="width:auto" ${p.capRate?'checked':''} onchange="setP('capRate',this.checked)"> Begrens tempo til maks 1 % av kroppsvekten per uke</label>`:''}
   <label>Aktivitetsnivå</label><select onchange="setP('activity',+this.value)">${ACT.map(([v,l])=>`<option value="${v}" ${p.activity==v?'selected':''}>${l}</option>`).join('')}</select>
   <div class="grid2">${f('proteinPerKg','Protein (g per kg kroppsvekt)','type=number inputmode=decimal step=0.1')}<div></div></div>
   <label>Måltider per dag (skill med komma)</label><input value="${esc(p.meals.join(', '))}" onchange="setMeals(this.value)"></div>`+targetsCard();
-  h+=`<div class="card"><h3>Backup</h3><small>Data lagres på telefonen. Ta backup jevnlig: trykk «Ta backup» og velg <b>Google Disk</b> i delemenyen.</small><small style="margin-top:4px">Siste backup: ${db.settings.lastBackup?esc(fmtDate(db.settings.lastBackup,{day:'numeric',month:'long',year:'numeric'})):'aldri'}</small>
+  return h;
+}
+function vData(){const p=db.profile;
+  let h=`<div class="card"><h3>Backup</h3><small>Data lagres på telefonen. Ta backup jevnlig: trykk «Ta backup» og velg <b>Google Disk</b> i delemenyen.</small><small style="margin-top:4px">Siste backup: ${db.settings.lastBackup?esc(fmtDate(db.settings.lastBackup,{day:'numeric',month:'long',year:'numeric'})):'aldri'}</small>
   <div class="row" style="margin-top:10px"><button class="pri" onclick="backup()">Ta backup</button><button onclick="document.getElementById('rf').click()">Gjenopprett</button></div><input id="rf" type="file" accept=".json,.txt,application/json,text/plain" style="display:none" onchange="restore(this)"></div>`;
-  h+=`<div class="card"><h3>Innstillinger</h3><div class="grid2"><div><label>Pausetid (sekunder)</label><input type="number" inputmode="numeric" value="${db.settings.restSec}" onchange="db.settings.restSec=Math.max(10,parseInt(this.value)||90);save()"></div><div></div></div>
-  <label>Kassalapp API-nøkkel (valgfri – flere norske varer)</label><input value="${esc(p.kassalKey||'')}" placeholder="Gratis på kassal.app" onchange="setP('kassalKey',this.value.trim())"></div>`;
+  h+=`<div class="card"><h3>Strekkode</h3><label>Kassalapp API-nøkkel (valgfri – flere norske varer)</label><input value="${esc(p.kassalKey||'')}" placeholder="Gratis på kassal.app" onchange="setP('kassalKey',this.value.trim())"></div>`;
   const own=Object.values(db.foods).filter(x=>!x.hidden).sort((a,b)=>a.name.localeCompare(b.name,'nb'));
   h+=`<div class="card"><h3>Mine matvarer (${own.length})</h3>${own.map(x=>`<div class="item between" onclick="editFood('${x.id}')"><span>${esc(x.name)}<small>${esc(x.brand||'')} ${x.ean?'· '+esc(x.ean):''}</small></span><small>${r0(x.per100.kcal)} kcal</small></div>`).join('')||'<small>Ingen ennå – skann eller legg til under Kost.</small>'}</div>`;
   const rec=Object.values(db.recipes);
