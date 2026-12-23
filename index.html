@@ -311,7 +311,11 @@ function delFood(id){if(!confirm('Slette matvaren? Den forsvinner fra søk, men 
 
 /* ---- Strekkode ---- */
 let scanStream=null,scanTimer=null;
+const NATIVE=!!(window.Android&&window.Android.scanBarcode);
+window.onNativeScan=code=>{if(code)lookupEan(code)};
+window.onNativeScanError=msg=>{manualEan('Skanneren feilet ('+msg+'). Skriv inn tallene under strekkoden:')};
 async function startScan(){
+  if(NATIVE){addCtx.active=true;Android.scanBarcode();return}
   if(!('BarcodeDetector' in window)){manualEan('Kameraskanning støttes ikke i denne nettleseren (bruk Chrome). Skriv inn tallene under strekkoden:');return}
   openModal(`<h3>Skann strekkode</h3><video id="vid" playsinline muted></video><small style="margin:6px 0">Hold strekkoden midt i bildet</small><div class="row"><button onclick="stopScan();manualEan()">Skriv inn nummer</button><button onclick="stopScan();openAdd(addCtx.meal)">Avbryt</button></div>`);
   addCtx.active=true;
@@ -586,7 +590,7 @@ function vMore(){
   return h;
 }
 function vData(){const p=db.profile;
-  let h=`<div class="card"><h3>Backup</h3><small>Data lagres på telefonen. Ta backup jevnlig: trykk «Ta backup» og velg <b>Google Disk</b> i delemenyen.</small><small style="margin-top:4px">Siste backup: ${db.settings.lastBackup?esc(fmtDate(db.settings.lastBackup,{day:'numeric',month:'long',year:'numeric'})):'aldri'}</small>
+  let h=(window.Android?`<div class="card"><h3>App-oppdatering</h3><small>Nye versjoner bygges automatisk på GitHub.</small><a class="btn" style="margin-top:8px;width:100%" href="https://github.com/BollaBallTre/treningsapp/releases/latest/download/Treningsapp.apk">Last ned nyeste versjon</a></div>`:'')+`<div class="card"><h3>Backup</h3><small>Data lagres på telefonen. Ta backup jevnlig: trykk «Ta backup» og velg <b>Google Disk</b> i delemenyen.</small><small style="margin-top:4px">Siste backup: ${db.settings.lastBackup?esc(fmtDate(db.settings.lastBackup,{day:'numeric',month:'long',year:'numeric'})):'aldri'}</small>
   <div class="row" style="margin-top:10px"><button class="pri" onclick="backup()">Ta backup</button><button onclick="document.getElementById('rf').click()">Gjenopprett</button></div><input id="rf" type="file" accept=".json,.txt,application/json,text/plain" style="display:none" onchange="restore(this)"></div>`;
   h+=`<div class="card"><h3>Strekkode</h3><label>Kassalapp API-nøkkel (valgfri – flere norske varer)</label><input value="${esc(p.kassalKey||'')}" placeholder="Gratis på kassal.app" onchange="setP('kassalKey',this.value.trim())"></div>`;
   const own=Object.values(db.foods).filter(x=>!x.hidden).sort((a,b)=>a.name.localeCompare(b.name,'nb'));
@@ -601,6 +605,7 @@ async function backup(){
   const name=`treningsapp-backup-${todayStr()}.txt`,data=JSON.stringify(db);
   const file=new File([data],name,{type:'text/plain'});
   const done=()=>{db.settings.lastBackup=todayStr();save();render();toast('Backup tatt')};
+  if(window.Android&&window.Android.shareFile){Android.shareFile(name,data);done();return}
   if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:name});done();return}catch(e){if(e.name==='AbortError')return}}
   const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;a.click();done();
 }
@@ -612,7 +617,7 @@ function restore(inp){const file=inp.files[0];inp.value='';if(!file)return;
 
 /* ============ Start ============ */
 render();
-if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(!window.Android&&'serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 try{navigator.storage?.persist?.()}catch(e){}
 // Lås til stående format når appen kjører installert
 function lockPortrait(){try{if(matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches)screen.orientation?.lock?.('portrait')?.catch(()=>{})}catch(e){}}

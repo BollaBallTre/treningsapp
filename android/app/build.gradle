@@ -1,0 +1,40 @@
+plugins { id 'com.android.application' }
+
+def run = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+android {
+    namespace 'no.roger.treningsapp'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'no.roger.treningsapp'
+        minSdk 26
+        targetSdk 34
+        versionCode run
+        versionName "1.${run}"
+    }
+    // Fast nøkkel, slik at nye versjoner kan installeres over den gamle
+    signingConfigs {
+        app {
+            // Nøkkelen hentes fra GitHub-hemmeligheter under bygging (ligger ikke i repoet)
+            storeFile file('../treningsapp.keystore')
+            storePassword System.getenv('KEYSTORE_PASSWORD')
+            keyAlias 'treningsapp'
+            keyPassword System.getenv('KEYSTORE_PASSWORD')
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.app }
+        debug { signingConfig signingConfigs.app }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { checkReleaseBuilds false; abortOnError false }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'com.google.android.gms:play-services-code-scanner:16.1.0'
+}
