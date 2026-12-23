@@ -614,6 +614,9 @@ function restore(inp){const file=inp.files[0];inp.value='';if(!file)return;
 render();
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 try{navigator.storage?.persist?.()}catch(e){}
+// Lås til stående format når appen kjører installert
+function lockPortrait(){try{if(matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches)screen.orientation?.lock?.('portrait')?.catch(()=>{})}catch(e){}}
+lockPortrait();document.addEventListener('visibilitychange',()=>{if(!document.hidden)lockPortrait()});
 </script>
 </body>
 </html>
